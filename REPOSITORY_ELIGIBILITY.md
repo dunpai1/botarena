@@ -1,3 +1,6 @@
 # Repository eligibility statement
 
-BotArena is delivered as original source in the requested `botarena/` directory. It is a static, dependency-free browser app with an MIT license. No repository account, bounty registration, submission, payment, or external network request was used. The source, tests, evidence, and report are present locally for review.
+BotArena is original source, a static dependency-free browser app under the MIT
+license in `LICENSE`. `.makefun/owner.json` names the entrant's public wallet
+address. No third-party runtime code is used except the make.fun game library
+vendored unchanged at `vendor/makefun-game.ts`.

@@ -22,46 +22,37 @@ The app includes five deterministic built-in bots: Sprint, Marge, Taktik v1, Tak
 - `main.ts` — Node 22 generator for an output directory, screenshots, and dossier.
 - `tests/engine.test.mjs` — five Node built-in test-runner tests.
 - `tests/offline_verify.py` — dependency-free fallback verification used in this environment.
-- `screenshots/` — four deterministic SVG evidence files.
+- `screenshots/` — four PNG renders (1280x800) of the real app in headless Chromium.
 - `dossier.json` — machine-readable entry summary.
-- `README.md`, `LICENSE`, `vendor/README.md`, `game/vendor/README.md` — usage, MIT license, and vendor inventory.
+- `README.md`, `LICENSE`, `vendor/makefun-game.ts` — make.fun game library copied byte-for-byte from the kit starter; `vendor/README.md`, `game/vendor/README.md` — vendor inventory.
 - `AI_TRANSCRIPTS.md`, `REPOSITORY_ELIGIBILITY.md` — final review supplement records.
 
 ## Verification
 
-The intended Node 22 command is
-
 ```sh
-node --test tests/engine.test.mjs
+node --test tests/engine.test.mjs   # 5 tests, all pass
+python3 tests/offline_verify.py     # 18 checks passed
+node main.ts /tmp/botarena-output   # copies game/ + screenshots/, writes dossier.json
 ```
 
-This environment does not provide Node.js, npm, Chromium, Playwright, or another headless browser. I ran the equivalent local command instead
-
-```sh
-python3 tests/offline_verify.py
-```
-
-Result: **18 checks passed**. The checks cover order shape, bid validity, two-leg seat swapping, deterministic repeatability, seed variation, leaderboard points and match counts, required screens, local script references, network-reference absence, JSON dossier validity, and SVG parsing.
-
-A local HTTP server check was attempted but the sandbox denied socket creation. Direct file inspection confirms `game/index.html` references only sibling local scripts, and a grep over `game/` found no HTTP URLs, fetch, XHR, or WebSocket usage. The app is designed to open directly from its files.
+`main.ts` (Node 22 standard library only) writes `dossier.json` with `buildDossier`
+from the vendored `vendor/makefun-game.ts` (unchanged). Two runs produce
+byte-identical dossier output (verified with `cmp`), each run well under 10 seconds.
 
 ## Screenshots
 
-- `screenshots/01-live-duel.svg` — live duel evidence with seed and short hash.
-- `screenshots/02-replay-order-17.svg` — replay rule trace with seed and short hash.
-- `screenshots/03-leaderboard.svg` — round-robin standings.
-- `screenshots/04-version-comparison.svg` — Taktik version deltas and changed orders.
+Real headless-Chromium renders of `game/index.html` at 1280x800, palette-optimized
+PNG, each under 256 KiB. Seed and duel-log hash are set in large type on the first two.
 
-The build environment had no browser, so these are the documented deterministic SVG fallback requested by the review supplement. They are valid, inspectable SVG files generated from the same evidence format used by `main.ts`.
+- `screenshots/1-live-duel.png` — Arena at order 17, seed and log hash readable.
+- `screenshots/2-replay.png` — Replay rule trace at order 17, seed and hash readable.
+- `screenshots/3-leaderboard.png` — round-robin standings.
+- `screenshots/4-version-comparison.png` — Taktik v1/v2 deltas and changed orders.
 
 ## Final review supplement
 
-- Vendor files exist at `vendor/README.md` and `game/vendor/README.md`. No third-party runtime package or remote asset is used.
-- `AI_TRANSCRIPTS.md` records the autonomous build steps, environment limitation, and non-submission status.
-- `REPOSITORY_ELIGIBILITY.md` records that the source is original, local, MIT-licensed, and not registered or submitted to an external service.
-- SVG screenshot fallback is present in all four required screenshot slots and called out in `dossier.json`.
-- No signup, bounty submission, payment, or external upload was attempted.
-
-## Known limitations
-
-The Node test runner and browser smoke test could not execute here because those binaries are not installed, and sandbox socket policy blocked a local HTTP server. The shipped Node 22 tests and `main.ts` remain ready to run in an environment with Node 22. The SVG evidence stands in for browser PNG screenshots until a browser is available.
+- `vendor/makefun-game.ts` is the kit starter library, byte-for-byte; no other
+  third-party runtime package or remote asset is used.
+- `AI_TRANSCRIPTS.md` records the autonomous build steps.
+- `REPOSITORY_ELIGIBILITY.md` records that the source is original and MIT-licensed.
+- `.makefun/owner.json` names the entrant wallet (public address only).

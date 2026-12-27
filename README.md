@@ -1,5 +1,9 @@
 # BotArena
 
+[![make.fun](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
+[![rank](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/dunpai1/botarena/rank.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
+[![reward](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/dunpai1/botarena/reward.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
+
 BotArena is an original, fully offline browser app for deterministic sealed-bid delivery duels. It is static and has no build step.
 
 ## Open the app
@@ -32,4 +36,4 @@ node --test tests/engine.test.mjs
 node main.ts /tmp/botarena-output
 ```
 
-`main.ts` copies the static game, creates the screenshots and writes `dossier.json` to the selected output directory. The supplied environment had no Node.js or headless browser, so the repository also contains deterministic SVG screenshot evidence and an offline Python verification record.
+`main.ts` copies the static game and the PNG screenshots and writes `dossier.json` with the vendored make.fun library (`vendor/makefun-game.ts`, unchanged) to the selected output directory. Screenshots are real Chromium renders of `game/index.html`.

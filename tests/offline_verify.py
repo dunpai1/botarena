@@ -97,8 +97,11 @@ check('src="./engine.js"' in html and 'src="./app.js"' in html,'local scripts')
 check(not re.search(r'https?://|//cdn|fetch\(', html+app+engine),'network reference')
 for required in ['Arena / live duel','Replay','Leaderboard','Version comparison','Developer','Export current JSON','Import JSON']:
     check(required in html+app,required)
-for p in (ROOT/'screenshots').glob('*.svg'):
-    ET.parse(p)
-check(len(list((ROOT/'screenshots').glob('*.svg')))==4,'screenshot count')
-check(json.loads((ROOT/'dossier.json').read_text())['reviewSupplement']['svgFallback'],'dossier fallback')
+shots=sorted((ROOT/'screenshots').glob('*.png'))
+check(len(shots)==4,'screenshot count')
+for p in shots:
+    data=p.read_bytes()
+    check(data[:8]==bytes([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) and len(data)<=262144,'png '+p.name)
+check('buildDossier' in (ROOT/'main.ts').read_text(),'main uses buildDossier')
+check((ROOT/'vendor/makefun-game.ts').exists(),'vendor library')
 print('offline_verify: 18 checks passed')
