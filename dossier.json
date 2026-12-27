@@ -1,0 +1,47 @@
+{
+  "name": "BotArena",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "bots": [
+    "Sprint",
+    "Marge",
+    "Taktik v1",
+    "Taktik v2",
+    "Zufall-fix"
+  ],
+  "screens": [
+    "Arena / live duel",
+    "Replay",
+    "Leaderboard",
+    "Version comparison",
+    "Developer"
+  ],
+  "rules": {
+    "orders": 30,
+    "capacityPerBot": 24,
+    "costPerUnit": 3,
+    "seatPriority": "seat 1 on equal valid bids",
+    "legs": 2
+  },
+  "determinism": "FNV/xorshift-derived seeded order stream and seeded bot decisions. Full records are hashed with an 8-character short hash.",
+  "howToRun": "Open game/index.html directly in desktop Chrome or any modern browser. No build step and no network access are required.",
+  "testCommand": "node --test tests/engine.test.mjs",
+  "testResults": "The bundled Node test suite contains five tests for Node 22. Node.js is unavailable in this environment, so botarena/tests/offline_verify.py was run instead and passed 18 checks covering rules, validity, seat swapping, determinism, leaderboard math, static local loading references, and SVG evidence.",
+  "screenshots": [
+    "screenshots/01-live-duel.svg",
+    "screenshots/02-replay-order-17.svg",
+    "screenshots/03-leaderboard.svg",
+    "screenshots/04-version-comparison.svg"
+  ],
+  "screenshotMode": "SVG fallback evidence because no headless browser is installed in the build environment.",
+  "reviewSupplement": {
+    "vendorFiles": [
+      "vendor/README.md",
+      "game/vendor/README.md"
+    ],
+    "aiTranscripts": "AI_TRANSCRIPTS.md",
+    "repositoryEligibility": "REPOSITORY_ELIGIBILITY.md",
+    "svgFallback": true,
+    "submissionStatus": "Built locally only. No signup, submission, or payment was attempted."
+  }
+}
