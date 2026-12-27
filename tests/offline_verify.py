@@ -1,107 +1,168 @@
-"""Dependency-free fallback verification for environments without Node/browser."""
+"""Independent rules model and source checks. Run from any directory."""
+from itertools import combinations
 from pathlib import Path
-import hashlib, json, re, xml.etree.ElementTree as ET
+import re
+import unittest
+
 
 ROOT = Path(__file__).resolve().parents[1]
-COST = 3
+BOTS = ("Sprint", "Marge", "Taktik v1", "Taktik v2", "Zufall-fix")
+MASK = 0xFFFFFFFF
 START = 24
-N = 30
-BOTS = ['Sprint','Marge','Taktik v1','Taktik v2','Zufall-fix']
+COST = 3
+
 
 def seed_number(seed):
-    h = 2166136261
-    for ch in str(seed):
-        h ^= ord(ch)
-        h = (h * 16777619) & 0xffffffff
-    return h or 0x9e3779b9
+    # JavaScript charCodeAt iterates UTF-16 units, including surrogate pairs.
+    data = seed.encode("utf-16-le")
+    value = 2166136261
+    for offset in range(0, len(data), 2):
+        unit = int.from_bytes(data[offset:offset + 2], "little")
+        value = ((value ^ unit) * 16777619) & MASK
+    return value or 0x9E3779B9
 
-def rng(seed):
+
+def draws(seed):
     state = seed_number(seed)
     while True:
-        state ^= (state << 13) & 0xffffffff
+        state ^= (state << 13) & MASK
         state ^= state >> 17
-        state ^= (state << 5) & 0xffffffff
-        state &= 0xffffffff
-        yield state / 4294967296
+        state ^= (state << 5) & MASK
+        yield state / (MASK + 1)
+
 
 def orders(seed):
-    r = rng(seed)
-    return [{'id': i+1, 'units': 1 + int(next(r)*5), 'ceiling': 8 + int(next(r)*21)} for i in range(N)]
+    stream = draws(seed)
+    return [(1 + int(next(stream) * 5), 8 + int(next(stream) * 21))
+            for _ in range(30)]
 
-def bid(bot, order, capacity, left, seed, opponent_capacity):
-    units, ceiling = order['units'], order['ceiling']; cost = units*COST
-    if capacity < units or ceiling <= cost: return None
-    room = ceiling-cost
-    if bot == 'Sprint': return cost+1
-    if bot == 'Marge': return cost+max(1,int(room*.62))
-    if bot == 'Taktik v1':
+
+def valid(price, units, ceiling, capacity):
+    return (type(price) is int and units * COST < price <= ceiling
+            and capacity >= units)
+
+
+def offer(bot, order, capacity, other, number, seed):
+    units, ceiling = order
+    cost = units * COST
+    room = ceiling - cost
+    if capacity < units or room <= 0:
+        return None
+    left = 31 - number
+    if bot == "Sprint":
+        margin = 1
+    elif bot == "Marge":
+        margin = int(room * 0.62)
+    elif bot == "Taktik v1":
         pressure = 0 if left <= 8 else (2 if capacity <= 8 else 1)
-        return cost + max(1,min(room,pressure+int(room*.34)))
-    if bot == 'Taktik v2':
-        reserve=max(0,(left-1)*.55); scarcity=3 if capacity-reserve < units else 0
-        return cost+max(1,min(room,int(room*.23)+scarcity))
-    salt=seed_number(f'{seed}|{bot}|{order["id"]}|{capacity}|{opponent_capacity}')
-    return cost+max(1,salt%(room+1))
+        margin = pressure + int(room * 0.34)
+    elif bot == "Taktik v2":
+        reserve = (left - 1) * 0.55
+        margin = int(room * 0.23) + (3 if capacity - reserve < units else 0)
+    elif bot == "Zufall-fix":
+        salt = seed_number(f"{seed}|{bot}|{number}|{capacity}|{other}")
+        margin = salt % (room + 1)
+    else:
+        raise ValueError(bot)
+    return cost + max(1, min(room, margin))
 
-def valid(b, o, cap): return isinstance(b,int) and b > o['units']*COST and b <= o['ceiling'] and cap >= o['units']
 
-def leg(a,b,stream,seed):
-    cap1=cap2=START; score1=score2=0; records=[]
-    for i,o in enumerate(stream):
-        left=N-i; x=bid(a,o,cap1,left,seed,cap2); y=bid(b,o,cap2,left,seed,cap1)
-        vx,vy=valid(x,o,cap1),valid(y,o,cap2)
-        winner = 1 if vx and (not vy or x <= y) else 2 if vy else None
-        earned=0
-        if winner == 1: cap1-=o['units']; earned=x-o['units']*COST; score1+=earned
-        if winner == 2: cap2-=o['units']; earned=y-o['units']*COST; score2+=earned
-        records.append((winner,cap1,cap2,score1,score2))
-    return score1,score2,records
+def duel(first, second, seed):
+    stream = orders(seed)
+    totals = {first: 0, second: 0}
+    trace = []
+    for seats in ((first, second), (second, first)):
+        capacity = [START, START]
+        for number, order in enumerate(stream, 1):
+            bids = [offer(bot, order, capacity[i], capacity[1 - i], number, seed)
+                    for i, bot in enumerate(seats)]
+            # Tuple ordering gives the first seat priority at equal prices.
+            offers = [(price, i) for i, price in enumerate(bids)
+                      if valid(price, *order, capacity[i])]
+            winner = None
+            if offers:
+                price, winner = min(offers)
+                capacity[winner] -= order[0]
+                totals[seats[winner]] += price - COST * order[0]
+            trace.append((order, winner, tuple(capacity), tuple(totals.values())))
+    return totals, trace
 
-def duel(a,b,seed):
-    stream=orders(seed); l1=leg(a,b,stream,seed); l2=leg(b,a,stream,seed)
-    return {'records':l1[2]+l2[2], 'totals':{a:l1[0]+l2[1],b:l1[1]+l2[0]}, 'stream':stream}
 
-def check(cond, msg):
-    if not cond: raise AssertionError(msg)
+class Rules(unittest.TestCase):
+    def test_order_stream(self):
+        stream = orders("SHAPE")
+        self.assertEqual(len(stream), 30)
+        self.assertEqual(stream, orders("SHAPE"))
+        self.assertNotEqual(stream, orders("DIFFERENT"))
+        for units, ceiling in stream:
+            self.assertTrue(1 <= units <= 5 and 8 <= ceiling <= 28)
 
-# order shape and determinism
-x=orders('SHAPE'); check(x == orders('SHAPE'),'orders not deterministic'); check(len(x)==30,'order count')
-check(all(1 <= o['units'] <= 5 and 8 <= o['ceiling'] <= 28 for o in x),'order bounds')
-# bid validity
-check(not valid(9, {'units':3,'ceiling':15}, 3),'cost boundary')
-check(valid(10, {'units':3,'ceiling':15}, 3),'valid bid')
-check(not valid(16, {'units':3,'ceiling':15}, 3),'ceiling boundary')
-check(not valid(10, {'units':3,'ceiling':15}, 2),'capacity boundary')
-# seat swap and conservation
-one=duel('Sprint','Marge','SEAT-SWAP'); two=duel('Sprint','Marge','SEAT-SWAP')
-check(one['records']==two['records'] and one['totals']==two['totals'],'duel determinism')
-check(len(one['records'])==60,'two legs')
-check(one['stream'] == duel('Marge','Sprint','SEAT-SWAP')['stream'],'seat swap reuses the same order stream')
-check(all(0 <= r[1] <= 24 and 0 <= r[2] <= 24 for r in one['records']),'capacity conservation')
-check(one['totals'] != duel('Sprint','Marge','DIFFERENT')['totals'] or one['stream'] != duel('Sprint','Marge','DIFFERENT')['stream'],'seed variation')
-# round robin math
-rows={b:{'matches':0,'points':0,'w':0,'d':0,'l':0} for b in BOTS}; count=0
-for i,a in enumerate(BOTS):
-    for b in BOTS[i+1:]:
-        for seat in range(2):
-            aa,bb=(a,b) if seat==0 else (b,a); d=duel(aa,bb,f'TEST-LEAGUE-{count+1}'); sa=d['totals'][aa]; sb=d['totals'][bb]; count+=1
-            rows[aa]['matches']+=1; rows[bb]['matches']+=1
-            if sa>sb: rows[aa]['w']+=1; rows[aa]['points']+=3; rows[bb]['l']+=1
-            elif sb>sa: rows[bb]['w']+=1; rows[bb]['points']+=3; rows[aa]['l']+=1
-            else: rows[aa]['d']+=1; rows[bb]['d']+=1; rows[aa]['points']+=1; rows[bb]['points']+=1
-check(count==20,'round robin match count')
-for b,row in rows.items(): check(row['matches']==8 and row['points']==3*row['w']+row['d'] and row['w']+row['d']+row['l']==8,b)
-# static assets
-html=(ROOT/'game/index.html').read_text(); app=(ROOT/'game/app.js').read_text(); engine=(ROOT/'game/engine.js').read_text()
-check('src="./engine.js"' in html and 'src="./app.js"' in html,'local scripts')
-check(not re.search(r'https?://|//cdn|fetch\(', html+app+engine),'network reference')
-for required in ['Arena / live duel','Replay','Leaderboard','Version comparison','Developer','Export current JSON','Import JSON']:
-    check(required in html+app,required)
-shots=sorted((ROOT/'screenshots').glob('*.png'))
-check(len(shots)==4,'screenshot count')
-for p in shots:
-    data=p.read_bytes()
-    check(data[:8]==bytes([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) and len(data)<=262144,'png '+p.name)
-check('buildDossier' in (ROOT/'main.ts').read_text(),'main uses buildDossier')
-check((ROOT/'vendor/makefun-game.ts').exists(),'vendor library')
-print('offline_verify: 18 checks passed')
+    def test_bid_boundaries(self):
+        for price in (None, 9, 10.5, 16):
+            self.assertFalse(valid(price, 3, 15, 3))
+        self.assertTrue(valid(10, 3, 15, 3))
+        self.assertTrue(valid(15, 3, 15, 3))
+        self.assertFalse(valid(10, 3, 15, 2))
+
+    def test_replay(self):
+        args = ("Taktik v2", "Zufall-fix", "REPEATABLE")
+        totals, trace = duel(*args)
+        self.assertEqual(totals, {"Taktik v2": 106, "Zufall-fix": 72})
+        self.assertEqual((totals, trace), duel(*args))
+        self.assertEqual(len(trace), 60)
+        self.assertEqual([r[0] for r in trace[:30]], [r[0] for r in trace[30:]])
+        for _, _, capacity, _ in trace:
+            self.assertTrue(all(0 <= value <= START for value in capacity))
+
+    def test_league(self):
+        results = {bot: [] for bot in BOTS}
+        # The two starting seats for a pair get consecutive seed suffixes.
+        schedule = [seats for a, b in combinations(BOTS, 2)
+                    for seats in ((a, b), (b, a))]
+        self.assertEqual(len(schedule), 20)
+        for number, (a, b) in enumerate(schedule, 1):
+            scores, _ = duel(a, b, f"TEST-LEAGUE-{number}")
+            for player, opponent in ((a, b), (b, a)):
+                difference = scores[player] - scores[opponent]
+                results[player].append(3 if difference > 0 else 1 if difference == 0 else 0)
+        self.assertEqual([sum(results[bot]) for bot in BOTS], [0, 18, 15, 18, 9])
+        for points in results.values():
+            self.assertEqual(len(points), 8)
+            self.assertEqual(sum(points), points.count(3) * 3 + points.count(1))
+
+
+class Assets(unittest.TestCase):
+    def test_local_scripts_and_controls(self):
+        game = ROOT / "game"
+        html, app, engine = [(game / name).read_text(encoding="utf-8")
+                             for name in ("index.html", "app.js", "engine.js")]
+        self.assertEqual(re.findall(r'<script src="([^"]+)"', html), ["./engine.js", "./app.js"])
+        self.assertNotRegex(html + app + engine, r"https?://|//cdn|fetch\s*\(")
+        for label in ("Arena / live duel", "Replay", "Leaderboard", "Version comparison",
+                      "Developer", "Export current JSON", "Import JSON"):
+            self.assertIn(label, html + app)
+        ids = re.findall(r'\bid="([^"]+)"', html)
+        self.assertEqual(len(ids), len(set(ids)))
+        for control in re.findall(r"onClick\('([^']+)'", app):
+            self.assertIn(control, ids)
+        for view in re.findall(r'data-view="([^"]+)"', html):
+            self.assertIn("view-" + view, ids)
+
+    def test_packager(self):
+        self.assertIn("buildDossier(output, caps)", (ROOT / "main.ts").read_text(encoding="utf-8"))
+        self.assertTrue((ROOT / "vendor/makefun-game.ts").is_file())
+
+    def test_screenshots(self):
+        images = sorted((ROOT / "screenshots").glob("*.png"))
+        if not images:
+            self.skipTest("source checkout omits screenshot PNGs")
+        self.assertEqual(len(images), 4)
+        for image in images:
+            with self.subTest(image=image.name):
+                data = image.read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertLessEqual(len(data), 262144)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

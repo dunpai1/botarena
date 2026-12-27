@@ -1,88 +1,270 @@
 (function () {
   'use strict';
-  const E = window.BotArenaEngine;
-  const names = E.getBotNames();
-  const state = { duel: null, arenaIndex: 0, replay: null, replayIndex: 0, timer: null };
-  const $ = id => document.getElementById(id);
-  const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const bid = value => value == null ? 'PASS' : String(value);
-  const pct = value => `${Math.max(0, Math.min(100, Math.round(value / E.START_CAPACITY * 100)))}%`;
+  const engine = window.BotArenaEngine;
+  const names = engine.getBotNames();
+  const byId = id => document.getElementById(id);
+  const arena = { log: null, index: 0 };
+  const replay = { log: null, index: 0 };
+  let timer = null;
 
-  function fillBotSelect(select) {
-    if (!select) return;
-    select.innerHTML = names.map(name => `<option>${esc(name)}</option>`).join('');
+  // Imported logs and user seeds are plain text, including numeric fields.
+  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function escape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, char => entities[char]);
   }
-  ['arena-a','arena-b','replay-a','replay-b'].forEach(id => fillBotSelect($(id)));
-  $('arena-a').value = 'Taktik v2'; $('arena-b').value = 'Marge';
-  $('replay-a').value = 'Taktik v2'; $('replay-b').value = 'Marge';
 
-  function defaultDuel() { state.duel = E.runDuel($('arena-a').value, $('arena-b').value, $('arena-seed').value); state.arenaIndex = 0; renderArena(); }
-  function recordAt(log, index) { return log && log.records.length ? log.records[Math.max(0, Math.min(log.records.length - 1, index))] : null; }
-  function matchBadge(outcome) { const c = outcome === 'draw' ? 'draw' : 'winner'; return `<span class="${c}">${esc(outcome)}</span>`; }
+  function bid(value) {
+    return value == null ? 'PASS' : escape(value);
+  }
+
+  function badge(outcome) {
+    return `<span class="${outcome === 'draw' ? 'draw' : 'winner'}">${escape(outcome)}</span>`;
+  }
+
+  function metric(label, content) {
+    return `<div class="metric"><small>${escape(label)}</small><b>${content}</b></div>`;
+  }
+
+  function summary(log, position, isReplay = false) {
+    return `<div class="metric-strip">
+      ${metric(log.botA + ' total', escape(log.totals[log.botA]))}
+      ${metric(log.botB + ' total', escape(log.totals[log.botB]))}
+      ${metric(isReplay ? 'result' : 'outcome', badge(log.outcome))}
+      ${metric(isReplay ? 'at order' : 'orders traced', position + '/' + log.records.length)}
+    </div>`;
+  }
+
+  function heading(log, title, status) {
+    return `<div class="arena-head">
+      <div><h2>${escape(title)}</h2>
+        <p>Seed <span class="mono">${escape(log.seed)}</span> · log hash
+        <span class="mono">${escape(log.hash)}</span></p>
+      </div>
+      <span class="status-pill ${status === 'final' ? '' : 'live'}">${status}</span>
+    </div>`;
+  }
+
+  function selectedDuel(view) {
+    return engine.runDuel(byId(view + '-a').value, byId(view + '-b').value, byId(view + '-seed').value);
+  }
+
+  // Arena columns stay with the bots. Replay and history follow physical seats.
+  function seatCard(record, label) {
+    const left = label === 'A';
+    const seat = left === (record.leg === 1) ? 1 : 2;
+    const capacity = record[`capacity${seat}After`];
+    const score = record[`score${seat}After`];
+    const price = record['bid' + seat];
+    const percent = Math.round(capacity / engine.START_CAPACITY * 100);
+    return `<div class="seat ${left ? 'a' : 'b'}">
+      <div class="seat-name">${escape(record['seat' + seat])}<span class="tag">seat ${label}</span></div>
+      <div class="seat-bid ${price == null ? 'pass' : ''}">${bid(price)}</div>
+      <small>bid · score ${escape(score)}</small>
+      <div class="bar ${left ? '' : 'gold'}"><i style="width:${Math.max(0, Math.min(100, percent))}%"></i></div>
+      <p>capacity <b>${escape(capacity)}</b> / ${engine.START_CAPACITY}</p>
+    </div>`;
+  }
+
+  function historyRow(record) {
+    return `<tr>
+      <td>${escape(record.orderIndex + 1)}</td><td>${escape(record.leg)}</td>
+      <td>${escape(record.order.units)}u / ${escape(record.order.ceiling)}p</td>
+      <td class="mono">${escape(record.seat1)} ${bid(record.bid1)} · ${escape(record.seat2)} ${bid(record.bid2)}</td>
+      <td class="winner">${escape(record.winner || 'none')}</td>
+      <td>${escape(record.score1After)} · ${escape(record.score2After)}</td>
+    </tr>`;
+  }
 
   function renderArena() {
-    const log = state.duel;
+    const { log, index } = arena;
+    // The extra step after the final record shows the result and last order.
+    const finished = index === log.records.length;
+    const position = Math.min(index + 1, log.records.length);
+    const record = log.records[position - 1];
+    const { order, winner, leg } = record;
+    const title = finished ? 'Duel complete · ' + log.outcome
+      : `Order ${position} of ${log.records.length} · leg ${leg} · ${order.units} capacity units`;
+    byId('arena-board').innerHTML = `
+      ${heading(log, title, finished ? 'final' : 'live trace')}
+      ${summary(log, position)}
+      <div class="duel-board">
+        ${seatCard(record, 'A')}
+        <div class="center-order">
+          <div class="order-number">${finished ? 'final result' : 'order ' + position}</div>
+          <div class="order-units">${escape(order.units)}</div>capacity units
+          <p>price ceiling <b>${escape(order.ceiling)}</b> · cost ${order.units * engine.COST_PER_UNIT}</p>
+          <div class="winner-line">${winner ? 'Winner · ' + escape(winner) : 'No winner'}</div>
+        </div>
+        ${seatCard(record, 'B')}
+      </div>`;
+    byId('history').innerHTML = log.records.slice(Math.max(0, position - 9), position).map(historyRow).join('');
+  }
+
+  function pause() {
+    clearInterval(timer);
+    timer = null;
+  }
+
+  function loadArena(log) {
+    pause();
+    arena.log = log;
+    arena.index = 0;
+    renderArena();
+  }
+
+  function stepArena(direction) {
+    arena.index = Math.max(0, Math.min(arena.log.records.length, arena.index + direction));
+    if (arena.index === arena.log.records.length) pause();
+    renderArena();
+  }
+
+  function play() {
+    pause();
+    timer = setInterval(() => stepArena(1), 640);
+  }
+
+  function replayRow(record, seat) {
+    const valid = record['valid' + seat];
+    return `<tr><th>Seat ${seat}</th><td>${escape(record['seat' + seat])}</td>
+      <td class="mono">${bid(record['bid' + seat])}</td>
+      <td class="${valid ? 'winner' : 'loss'}">${escape(record['reason' + seat])}</td></tr>`;
+  }
+
+  function stepReplay(direction) {
+    const { log } = replay;
     if (!log) return;
-    const current = recordAt(log, state.arenaIndex);
-    const isFinished = state.arenaIndex >= log.records.length;
-    const r = current || log.records[log.records.length - 1];
-    const stepNumber = isFinished ? log.records.length : state.arenaIndex + 1;
-    const shownA = current ? (current.leg === 1 ? current.seat1 : current.seat2) : log.botA;
-    const shownB = current ? (current.leg === 1 ? current.seat2 : current.seat1) : log.botB;
-    const bidA = current ? (current.leg === 1 ? current.bid1 : current.bid2) : null;
-    const bidB = current ? (current.leg === 1 ? current.bid2 : current.bid1) : null;
-    const capA = current ? (current.leg === 1 ? current.capacity1After : current.capacity2After) : E.START_CAPACITY;
-    const capB = current ? (current.leg === 1 ? current.capacity2After : current.capacity1After) : E.START_CAPACITY;
-    const scoreA = current ? (current.leg === 1 ? current.score1After : current.score2After) : 0;
-    const scoreB = current ? (current.leg === 1 ? current.score2After : current.score1After) : 0;
-    const header = isFinished ? `Duel complete · ${log.outcome}` : `Order ${stepNumber} of ${log.records.length} · leg ${current.leg} · ${current.order.units} capacity units`;
-    $('arena-card').innerHTML = `<div class="arena-head"><div><h2>${esc(header)}</h2><p>Seed <span class="mono">${esc(log.seed)}</span> · log hash <span class="mono">${esc(log.hash)}</span></p></div><span class="status-pill ${isFinished ? '' : 'live'}">${isFinished ? 'final' : 'live trace'}</span></div>
-      <div class="metric-strip" style="margin-bottom:14px"><div class="metric"><small>${esc(log.botA)} total</small><b>${log.totals[log.botA]}</b></div><div class="metric"><small>${esc(log.botB)} total</small><b>${log.totals[log.botB]}</b></div><div class="metric"><small>outcome</small><b style="font-size:18px">${matchBadge(log.outcome)}</b></div><div class="metric"><small>orders traced</small><b>${stepNumber}/60</b></div></div>
-      <div class="duel-board"><div class="seat a"><div class="seat-name"><span>${esc(shownA)}</span><span class="tag">seat A</span></div><div class="seat-bid ${bidA == null ? 'pass' : ''}">${esc(bid(bidA))}</div><small>bid · score ${scoreA}</small><div class="bar"><i style="width:${pct(capA)}"></i></div><p>capacity <b>${capA}</b> / ${E.START_CAPACITY}</p></div>
-      <div class="center-order"><div class="order-number">${isFinished ? 'final result' : `order ${stepNumber}`}</div><div class="order-units">${r ? r.order.units : '—'}</div><div>capacity units</div><p>price ceiling <b>${r ? r.order.ceiling : '—'}</b> · cost ${r ? r.order.units * E.COST_PER_UNIT : '—'}</p><div class="winner-line">${current ? (current.winner ? `Winner · ${esc(current.winner)}` : 'No winner') : 'Press Step forward to reveal'}</div></div>
-      <div class="seat b"><div class="seat-name"><span>${esc(shownB)}</span><span class="tag">seat B</span></div><div class="seat-bid ${bidB == null ? 'pass' : ''}">${esc(bid(bidB))}</div><small>bid · score ${scoreB}</small><div class="bar gold"><i style="width:${pct(capB)}"></i></div><p>capacity <b>${capB}</b> / ${E.START_CAPACITY}</p></div></div>
-      <div style="height:16px"></div><div class="scroll"><table><thead><tr><th>#</th><th>leg</th><th>order</th><th>seat 1 / seat 2</th><th>winner</th><th>running score</th></tr></thead><tbody>${log.records.slice(0, stepNumber).slice(-9).map(x => `<tr><td>${x.orderIndex + 1}</td><td>${x.leg}</td><td>${x.order.units}u / ${x.order.ceiling}p</td><td class="mono">${esc(x.seat1)} ${bid(x.bid1)} · ${esc(x.seat2)} ${bid(x.bid2)}</td><td class="winner">${esc(x.winner || 'none')}</td><td>${x.score1After} · ${x.score2After}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">No orders revealed yet.</td></tr>'}</tbody></table></div>`;
+    replay.index = Math.max(0, Math.min(log.records.length - 1, replay.index + direction));
+    const record = log.records[replay.index];
+    const { order, winner, earned, leg, orderIndex } = record;
+    const title = `Order ${orderIndex + 1} · leg ${leg}`;
+    byId('replay-card').innerHTML = `
+      ${heading(log, title, 'replay')}
+      <div class="center-order">
+        <div class="order-number">delivery order ${orderIndex + 1}</div>
+        <div class="order-units">${order.units}</div>
+        units · ceiling ${order.ceiling} · cost ${order.units * engine.COST_PER_UNIT}
+      </div>
+      <table><tbody>${replayRow(record, 1)}${replayRow(record, 2)}</tbody></table>
+      <div class="winner-line">${winner ? `Winner · ${escape(winner)} · earns ${earned}` : 'No winner on this order'}</div>`;
+    byId('replay-explain').innerHTML = `<b>${escape(record.why)}</b>
+      <p>Seat 1 has fixed priority when both valid integer bids match.
+      Capacity after this order is ${record.capacity1After} for seat 1 and ${record.capacity2After} for seat 2.</p>`;
+    byId('replay-summary').innerHTML = summary(log, replay.index + 1, true);
   }
-
-  function clearTimer() { if (state.timer) { clearInterval(state.timer); state.timer = null; } }
-  function startTimer() { clearTimer(); state.timer = setInterval(() => { if (!state.duel || state.arenaIndex >= state.duel.records.length) { clearTimer(); return; } state.arenaIndex += 1; renderArena(); }, 640); }
-  $('new-duel').addEventListener('click', () => { clearTimer(); defaultDuel(); });
-  $('arena-play').addEventListener('click', startTimer);
-  $('arena-pause').addEventListener('click', clearTimer);
-  $('arena-forward').addEventListener('click', () => { clearTimer(); if (state.arenaIndex < state.duel.records.length) state.arenaIndex += 1; renderArena(); });
-  $('arena-back').addEventListener('click', () => { clearTimer(); if (state.arenaIndex > 0) state.arenaIndex -= 1; renderArena(); });
-
-  function renderReplay() {
-    const log = state.replay;
-    if (!log) { $('replay-card').innerHTML = '<div class="empty">Load a duel to begin replay.</div>'; $('replay-summary').innerHTML = ''; return; }
-    const r = recordAt(log, state.replayIndex);
-    if (!r) return;
-    $('replay-card').innerHTML = `<div class="arena-head"><div><h2>Order ${r.orderIndex + 1} · leg ${r.leg}</h2><p>Seed <span class="mono">${esc(log.seed)}</span> · hash <span class="mono">${esc(log.hash)}</span></p></div><span class="status-pill live">replay</span></div><div class="center-order"><div class="order-number">delivery order ${r.orderIndex + 1}</div><div class="order-units">${r.order.units}</div><div>units · ceiling ${r.order.ceiling} · cost ${r.order.units * E.COST_PER_UNIT}</div></div><div style="height:13px"></div><table><tbody><tr><th>Seat 1</th><td>${esc(r.seat1)}</td><td class="mono">${bid(r.bid1)}</td><td>${r.valid1 ? '<span class="winner">valid</span>' : '<span class="loss">' + esc(r.reason1) + '</span>'}</td></tr><tr><th>Seat 2</th><td>${esc(r.seat2)}</td><td class="mono">${bid(r.bid2)}</td><td>${r.valid2 ? '<span class="winner">valid</span>' : '<span class="loss">' + esc(r.reason2) + '</span>'}</td></tr></tbody></table><div class="winner-line" style="margin-top:15px">${r.winner ? `Winner · ${esc(r.winner)} · earns ${r.earned}` : 'No winner on this order'}</div>`;
-    $('replay-explain').innerHTML = `<b>${esc(r.why)}</b><p style="margin-top:8px">Seat 1 has fixed priority when both valid integer bids match. Capacity after this order is ${r.capacity1After} for seat 1 and ${r.capacity2After} for seat 2.</p>`;
-    $('replay-summary').innerHTML = `<div class="metric-strip"><div class="metric"><small>${esc(log.botA)} total</small><b>${log.totals[log.botA]}</b></div><div class="metric"><small>${esc(log.botB)} total</small><b>${log.totals[log.botB]}</b></div><div class="metric"><small>result</small><b style="font-size:18px">${matchBadge(log.outcome)}</b></div><div class="metric"><small>at order</small><b style="font-size:18px">${state.replayIndex + 1}/60</b></div></div>`;
-  }
-  $('load-replay').addEventListener('click', () => { state.replay = E.runDuel($('replay-a').value, $('replay-b').value, $('replay-seed').value); state.replayIndex = 0; renderReplay(); });
-  $('replay-forward').addEventListener('click', () => { if (state.replay && state.replayIndex < state.replay.records.length - 1) state.replayIndex += 1; renderReplay(); });
-  $('replay-back').addEventListener('click', () => { if (state.replay && state.replayIndex > 0) state.replayIndex -= 1; renderReplay(); });
 
   function renderLeaderboard() {
-    const data = E.leaderboard('LEAGUE');
-    $('leaderboard-table').innerHTML = `<div class="scroll"><table><thead><tr><th>#</th><th>bot</th><th>wins</th><th>draws</th><th>losses</th><th>league points</th><th>average score</th><th>matches</th></tr></thead><tbody>${data.table.map((row, i) => `<tr><td>${i + 1}</td><td><b>${esc(row.bot)}</b></td><td class="winner">${row.wins}</td><td class="draw">${row.draws}</td><td class="loss">${row.losses}</td><td><b>${row.points}</b></td><td>${row.averageScore}</td><td>${row.matches}</td></tr>`).join('')}</tbody></table></div>`;
+    const { table } = engine.leaderboard('LEAGUE');
+    byId('standings').innerHTML = table.map((row, index) => `
+      <tr><td>${index + 1}</td><td><b>${escape(row.bot)}</b></td>
+        <td class="winner">${row.wins}</td><td class="draw">${row.draws}</td><td class="loss">${row.losses}</td>
+        <td><b>${row.points}</b></td><td>${row.averageScore}</td><td>${row.matches}</td>
+      </tr>`).join('');
   }
-  $('refresh-league').addEventListener('click', renderLeaderboard);
 
-  function renderCompare() {
-    const rows = E.compareVersions();
-    $('compare-results').innerHTML = rows.map(row => `<div class="card"><div class="label">Opponent</div><h2>${esc(row.opponent)}</h2><p>Seed <span class="mono">${esc(row.seed)}</span></p><div class="metric-strip"><div class="metric"><small>v1 score</small><b>${row.v1Score}</b></div><div class="metric"><small>v2 score</small><b>${row.v2Score}</b></div><div class="metric"><small>delta</small><b class="${row.delta >= 0 ? 'winner' : 'loss'}">${row.delta >= 0 ? '+' : ''}${row.delta}</b></div><div class="metric"><small>changed orders</small><b>${row.changedOrders.length}</b></div></div><p style="margin-top:13px">v1 ${matchBadge(row.v1Outcome)} · v2 ${matchBadge(row.v2Outcome)}</p><div class="changed-list">${row.changedOrders.length ? row.changedOrders.map(item => `<div><b>Order ${item.order}</b>, leg ${item.leg} · ${esc(item.v1Winner)} → ${esc(item.v2Winner)}<br><span class="mono">${item.v1Bids.join(' / ')} → ${item.v2Bids.join(' / ')}</span></div>`).join('') : '<span class="hint">No winner decisions changed.</span>'}</div></div>`).join('');
+  function changedOrder(item) {
+    return `<div><b>Order ${item.order}</b>, leg ${item.leg} · ${escape(item.v1Winner)} → ${escape(item.v2Winner)}<br>
+      <span class="mono">${item.v1Bids.map(bid).join(' / ')} → ${item.v2Bids.map(bid).join(' / ')}</span></div>`;
   }
-  $('run-compare').addEventListener('click', renderCompare);
 
-  const descriptions = { Sprint: 'Low, volume-first bids. It accepts the smallest profitable bid to keep winning orders.', Marge: 'Margin seeker. It bids into the upper half of the available room when an order is attractive.', 'Taktik v1': 'Capacity-aware planner that raises its bid under scarcity and relaxes near the end.', 'Taktik v2': 'A more reserve-conscious planner. It keeps a larger capacity buffer for future orders.', 'Zufall-fix': 'Seeded pseudo-random choices. The salt includes seed, order, capacity and opponent state.' };
-  $('bot-cards').innerHTML = names.map(name => `<div style="padding:11px 0;border-bottom:1px solid var(--line)"><b>${esc(name)}</b><p>${esc(descriptions[name])}</p></div>`).join('');
-  $('export-log').addEventListener('click', () => { if (!state.duel) defaultDuel(); const payload = JSON.stringify(state.duel, null, 2); $('log-io').value = payload; try { const blob = new Blob([payload], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `botarena-${state.duel.seed}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0); } catch (_) {} $('import-status').textContent = 'Exported current duel log to the text area and a JSON download.'; });
-  $('import-log').addEventListener('click', () => { try { const parsed = JSON.parse($('log-io').value); if (!parsed || !Array.isArray(parsed.records) || !parsed.hash) throw new Error('not a BotArena duel log'); state.duel = parsed; state.arenaIndex = 0; $('import-status').textContent = `Imported ${parsed.records.length} records · hash ${parsed.hash}`; renderArena(); } catch (error) { $('import-status').textContent = `Import failed: ${error.message}`; } });
+  function renderComparison() {
+    byId('compare-results').innerHTML = engine.compareVersions().map(row => {
+      const positive = row.delta >= 0;
+      const delta = `<span class="${positive ? 'winner' : 'loss'}">${positive ? '+' : ''}${row.delta}</span>`;
+      return `<div class="card">
+        <div class="label">Opponent</div><h2>${escape(row.opponent)}</h2>
+        <p>Seed <span class="mono">${escape(row.seed)}</span></p>
+        <div class="metric-strip">
+          ${metric('v1 score', row.v1Score)}${metric('v2 score', row.v2Score)}
+          ${metric('delta', delta)}${metric('changed orders', row.changedOrders.length)}
+        </div>
+        <p>v1 ${badge(row.v1Outcome)} · v2 ${badge(row.v2Outcome)}</p>
+        <div class="changed-list">${row.changedOrders.map(changedOrder).join('') || 'No winner decisions changed.'}</div>
+      </div>`;
+    }).join('');
+  }
 
-  const titles = { arena: ['Arena / live duel', 'Run sealed-bid delivery orders with reproducible logs.'], replay: ['Replay / rule trace', 'Step through any seed and see why each order was won or lost.'], leaderboard: ['Leaderboard / round robin', 'Eight deterministic matches per built-in bot.'], compare: ['Version comparison', 'Hold opponents and seeds constant while comparing Taktik versions.'], developer: ['Developer / bot interface', 'The rules, extension point and portable duel log format.'] };
-  document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => { clearTimer(); document.querySelectorAll('nav button').forEach(x => x.classList.remove('active')); document.querySelectorAll('.view').forEach(x => x.classList.remove('active')); button.classList.add('active'); const view = button.dataset.view; $(`view-${view}`).classList.add('active'); $('page-title').textContent = titles[view][0]; $('page-subtitle').textContent = titles[view][1]; if (view === 'leaderboard') renderLeaderboard(); if (view === 'compare') renderCompare(); }));
-  defaultDuel(); renderReplay();
+  const descriptions = {
+    Sprint: 'Bids one point above cost on every feasible order.',
+    Marge: 'Targets 62% of the available margin.',
+    'Taktik v1': 'Raises bids when capacity runs low and relaxes for the last eight orders.',
+    'Taktik v2': 'Raises bids when accepting an order would dip into its reserve.',
+    'Zufall-fix': 'Uses the seed, bot name, order ID and both capacities to pick a repeatable margin.',
+  };
+
+  function exportLog() {
+    const payload = JSON.stringify(arena.log, null, 2);
+    byId('log-io').value = payload;
+    const status = byId('import-status');
+    try {
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
+      link.href = url;
+      link.download = `botarena-${arena.log.seed}.json`;
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      link.click();
+      status.textContent = 'Exported current duel log to the text area and requested a JSON download.';
+    } catch {
+      status.textContent = 'Download unavailable. Copy the JSON from the text area.';
+    }
+  }
+
+  function importLog() {
+    const status = byId('import-status');
+    try {
+      const log = JSON.parse(byId('log-io').value);
+      if (!log?.hash || !log.totals || !Array.isArray(log.records) || !log.records.length ||
+          !log.records.every(record => record?.order && Number.isFinite(record.order.units))) {
+        throw new Error('not a BotArena duel log');
+      }
+      loadArena(log);
+      status.textContent = `Imported ${log.records.length} records · hash ${log.hash}`;
+    } catch (error) {
+      status.textContent = 'Import failed: ' + error.message;
+    }
+  }
+
+  const navigation = document.querySelectorAll('nav button');
+  function showView(view) {
+    pause();
+    navigation.forEach(button => button.classList.toggle('active', button.dataset.view === view));
+    document.querySelectorAll('.view').forEach(section => section.classList.toggle('active', section.id === 'view-' + view));
+    const { title, subtitle } = byId('view-' + view).dataset;
+    byId('page-title').textContent = title;
+    byId('page-subtitle').textContent = subtitle;
+    if (view === 'leaderboard') renderLeaderboard();
+    if (view === 'compare') renderComparison();
+  }
+
+  function onClick(id, handler) {
+    byId(id).addEventListener('click', handler);
+  }
+
+  for (const view of ['arena', 'replay']) {
+    for (const side of ['a', 'b']) {
+      const select = byId(view + '-' + side);
+      names.forEach(name => select.add(new Option(name, name)));
+      select.value = side === 'a' ? 'Taktik v2' : 'Marge';
+    }
+  }
+  byId('bot-cards').innerHTML = names.map(name =>
+    `<div><b>${escape(name)}</b><p>${escape(descriptions[name])}</p></div>`).join('');
+  navigation.forEach(button => button.addEventListener('click', () => showView(button.dataset.view)));
+  onClick('new-duel', () => loadArena(selectedDuel('arena')));
+  onClick('arena-play', play);
+  onClick('arena-pause', pause);
+  onClick('arena-back', () => { pause(); stepArena(-1); });
+  onClick('arena-forward', () => { pause(); stepArena(1); });
+  onClick('load-replay', () => {
+    replay.log = selectedDuel('replay');
+    replay.index = 0;
+    stepReplay(0);
+  });
+  onClick('replay-forward', () => stepReplay(1));
+  onClick('replay-back', () => stepReplay(-1));
+  onClick('refresh-league', renderLeaderboard);
+  onClick('run-compare', renderComparison);
+  onClick('export-log', exportLog);
+  onClick('import-log', importLog);
+  showView('arena');
+  loadArena(selectedDuel('arena'));
 })();

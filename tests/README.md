@@ -1,9 +1,14 @@
-# BotArena tests
+# Checking BotArena
 
-Run with Node 22 from the `botarena/` directory:
+Run from the project root with Node 22 and Python 3.
 
-```sh
-node --test tests/engine.test.mjs
-```
+    node --test tests/
+    python tests/offline_verify.py
 
-The test suite uses only Node's built-in test runner and the bundled `game/engine.js` module.
+Node exercises the shipped engine. Python independently models the rules
+and checks the static files. Source checkouts may omit the screenshot set.
+When present, all four PNGs must pass the image checks.
+
+With the original screenshots present, run `node main.ts` with two different
+empty output paths. Compare relative paths and file contents including
+dossier.json, ignoring timestamps.

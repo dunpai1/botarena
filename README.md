@@ -1,39 +1,96 @@
 # BotArena
 
-[![make.fun](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
-[![rank](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/dunpai1/botarena/rank.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
-[![reward](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/dunpai1/botarena/reward.svg)](https://make.fun/bounty/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b)
+Open **[game/index.html](game/index.html)** directly in a modern browser.
+Keep `engine.js` and `app.js` beside it. Everything runs locally, with no
+server, build step, package installation or network access.
 
-BotArena is an original, fully offline browser app for deterministic sealed-bid delivery duels. It is static and has no build step.
+## Reproduce a duel
 
-## Open the app
+1. In **Arena**, choose Taktik v2 as A and Zufall-fix as B. Enter
+   `REPEATABLE` and select **Start duel**. The full result is 106–72 with
+   log hash `664D6A77`. Play, pause or step through the bids.
+2. In **Replay**, load the same bots and seed to inspect each decision.
+   Arena keeps A on the left throughout. Replay shows physical seats, so A
+   moves to seat 2 in the second leg.
+3. In **Developer**, select **Export current JSON** to copy the Arena log
+   into the text area and request a download. Paste a saved log there,
+   select **Import JSON**, then return to Arena. Import displays the saved
+   records and hash without rerunning the bots or verifying the hash.
 
-Open `game/index.html` directly in desktop Chrome, Firefox, or another modern browser. The app loads only the local `engine.js` and `app.js` files. No server, package install, account, network request, or CDN is needed.
+**Leaderboard** plays two seeded duels per pair, alternating the starting
+seat. The five built-ins play eight matches each. Wins earn three points
+and draws earn one. Ties in points go to higher average score, then name.
+**Version comparison** runs Taktik v1 and v2 against the same opponents
+and seeds. It reports score changes and orders where the winning name or
+seat differs.
 
 ## Rules
 
-A duel has 30 orders. Each order needs 1–5 capacity units and has a ceiling from 8–28 points. Both bots begin each seat leg with 24 capacity units. A bid must be an integer above cost (3 points per unit), at or below the ceiling, and affordable. The lowest valid bid wins. Equal valid bids go to seat 1. The order stream is played twice with seats swapped.
+Each seed generates 30 orders of 1–5 units with price ceilings of 8–28.
+Both bots start each leg with 24 units of capacity and zero points. They
+bid independently using the balances from before the order.
 
-## Built-in bots
+A bid must be an integer above the cost of 3 points per unit and at or
+below the ceiling. The bot must have enough capacity for the entire order.
+The lowest valid bid wins, with seat 1 taking ties. Only the winner spends
+capacity and earns the bid minus cost. If neither bid qualifies, both
+balances stay unchanged.
 
-`Sprint`, `Marge`, `Taktik v1`, `Taktik v2`, and `Zufall-fix` are deterministic and intentionally use different strategies. `Zufall-fix` derives its choice from the seed and visible state, so it is reproducible.
+The second leg repeats the same orders with seats swapped and balances
+reset. Both legs count toward the final score. A version 1 log contains
+the orders, 60 records, both leg summaries, totals, outcome and a hash of
+the serialized log before the hash field is added. Field order matters.
+
+## Bot interface
+
+A bot is a synchronous function of one read-only state object. Return an
+integer price or `null` to pass. Use only the supplied state so replay is
+independent of wall time, prior matches and unseeded randomness.
+
+| State | Meaning |
+| --- | --- |
+| `order` | One-based `id`, required `units` and price `ceiling` |
+| `orderIndex`, `ordersLeft` | Zero-based position and remaining orders including this one |
+| `legIndex`, `seed` | Leg 1 or 2 and the duel seed string |
+| `botName`, `opponentName` | Registered names |
+| `capacity`, `opponentCapacity` | Remaining units before this order |
+| `score`, `opponentScore` | Current leg scores before this order |
 
 ## Add a bot
 
-1. Add a function to `game/engine.js` that accepts the visible state and returns an integer or `null`.
-2. Add the name and function to `BOT_NAMES` and `botFunctions`.
-3. Add a short description in `game/app.js`.
-4. Run the tests and open the app to exercise Arena, Replay, Leaderboard, and Version comparison.
+In `game/engine.js`, define a function before the `bots` map. This example
+requires at least two points of profit.
 
-The state includes `order.units`, `order.ceiling`, `capacity`, `opponentCapacity`, `ordersLeft`, `score`, `opponentScore`, `seed`, and `orderIndex`.
-
-## Tests and generator
-
-With Node 22:
-
-```sh
-node --test tests/engine.test.mjs
-node main.ts /tmp/botarena-output
+```js
+function twoPoints({ order, capacity }) {
+  const price = costFor(order) + 2;
+  if (capacity < order.units || price > order.ceiling) return null;
+  return price;
+}
 ```
 
-`main.ts` copies the static game and the PNG screenshots and writes `dossier.json` with the vendored make.fun library (`vendor/makefun-game.ts`, unchanged) to the selected output directory. Screenshots are real Chromium renders of `game/index.html`.
+Append `['Two Points', twoPoints],` to the map using a unique name.
+Add a matching `'Two Points'` entry to `descriptions` in `game/app.js`.
+Reload the page. The selectors, Developer cards and league use the map
+automatically. The Taktik comparison has its own fixed schedule.
+Test an order with exactly two points of margin and another with only one.
+
+## Checks and packaging
+
+From the project root with Node 22.23 and Python 3, run
+
+```sh
+node --test tests/
+python tests/offline_verify.py
+```
+
+The Python verifier checks an independent model of the five original bots
+and the local assets. It reports an explicit skip when the source checkout
+omits the four screenshot PNGs. See [tests/README.md](tests/README.md).
+
+Packaging requires the original images in `screenshots/`. Run
+`node main.ts ./botarena-output` with a fresh destination. The program
+copies the static files and images, then calls the bundled
+`vendor/makefun-game.ts` library to write `dossier.json`. Without a path
+argument it uses `MAKEFUN_OUTPUT_DIR`, falling back to `/output`.
+An empty screenshot set causes the library to refuse the dossier.

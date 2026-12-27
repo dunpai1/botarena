@@ -1,265 +1,250 @@
-/* BotArena deterministic rules engine. Ships with no external dependencies. */
-(function (root, factory) {
-  const api = factory();
-  if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  root.BotArenaEngine = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+// Classic script for file:// pages and CommonJS for the Node test runner.
+(function (root) {
+  'use strict';
   const COST_PER_UNIT = 3;
   const START_CAPACITY = 24;
   const ORDER_COUNT = 30;
-  const BOT_NAMES = ['Sprint', 'Marge', 'Taktik v1', 'Taktik v2', 'Zufall-fix'];
+
+  // Version 1 hashes JavaScript UTF-16 code units with 32-bit multiplication.
+  function fingerprint(text) {
+    let value = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      value = Math.imul(value ^ text.charCodeAt(i), 16777619);
+    }
+    return value >>> 0;
+  }
 
   function hashString(text) {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x01000193;
-    for (let i = 0; i < text.length; i += 1) {
-      const c = text.charCodeAt(i);
-      h1 ^= c;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= (c + i) & 255;
-      h2 = Math.imul(h2, 0x85ebca6b);
-    }
-    h1 >>>= 0;
-    h2 >>>= 0;
-    return (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')).slice(0, 8).toUpperCase();
+    return fingerprint(text).toString(16).padStart(8, '0').toUpperCase();
   }
 
   function seedNumber(seed) {
-    const s = String(seed == null ? '' : seed);
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < s.length; i += 1) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return h >>> 0 || 0x9e3779b9;
-  }
-
-  function rngFrom(seed) {
-    let state = seedNumber(seed);
-    return function random() {
-      state ^= state << 13;
-      state ^= state >>> 17;
-      state ^= state << 5;
-      state >>>= 0;
-      return state / 4294967296;
-    };
+    // Xorshift would stay at zero forever.
+    return fingerprint(String(seed ?? '')) || 0x9e3779b9;
   }
 
   function generateOrders(seed) {
-    const random = rngFrom(seed);
-    const orders = [];
-    for (let i = 0; i < ORDER_COUNT; i += 1) {
-      const units = 1 + Math.floor(random() * 5);
-      const ceiling = 8 + Math.floor(random() * 21);
-      orders.push({ id: i + 1, units, ceiling });
+    let state = seedNumber(seed);
+    function draw(range) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return Math.floor((state >>> 0) / 4294967296 * range);
     }
-    return orders;
+    // Draw units before ceiling. Reversing the draws changes every replay.
+    return Array.from({ length: ORDER_COUNT }, (_, index) => ({
+      id: index + 1, units: 1 + draw(5), ceiling: 8 + draw(21),
+    }));
   }
 
-  function clampBid(value, order, capacity) {
-    if (capacity < order.units) return null;
-    const cost = order.units * COST_PER_UNIT;
-    const bid = Math.round(Number(value));
-    if (!Number.isFinite(bid) || bid <= cost || bid > order.ceiling) return null;
-    return bid;
+  function costFor(order) {
+    return order.units * COST_PER_UNIT;
   }
 
-  function costFor(order) { return order.units * COST_PER_UNIT; }
-
-  function sprint(state) {
-    const cost = costFor(state.order);
-    if (state.capacity < state.order.units || state.order.ceiling <= cost) return null;
-    return cost + 1;
+  // Built-ins choose a margin within the available profit range.
+  function withMargin(choose) {
+    return state => {
+      const cost = costFor(state.order);
+      const room = state.order.ceiling - cost;
+      if (state.capacity < state.order.units || room <= 0) return null;
+      return cost + Math.max(1, Math.min(room, choose(state, room)));
+    };
   }
 
-  function marge(state) {
-    const cost = costFor(state.order);
-    if (state.capacity < state.order.units || state.order.ceiling <= cost) return null;
-    const room = state.order.ceiling - cost;
-    return cost + Math.max(1, Math.floor(room * 0.62));
+  // Registry order also determines league pairings and their seed suffixes.
+  const bots = new Map([
+    ['Sprint', withMargin(() => 1)],
+    ['Marge', withMargin((state, room) => Math.floor(room * 0.62))],
+    ['Taktik v1', withMargin(({ ordersLeft, capacity }, room) => {
+      const pressure = ordersLeft <= 8 ? 0 : capacity <= 8 ? 2 : 1;
+      return pressure + Math.floor(room * 0.34);
+    })],
+    ['Taktik v2', withMargin(({ ordersLeft, capacity, order }, room) => {
+      const reserve = Math.max(0, ordersLeft - 1) * 0.55;
+      const scarcity = capacity - reserve < order.units ? 3 : 0;
+      return Math.floor(room * 0.23) + scarcity;
+    })],
+    ['Zufall-fix', withMargin((state, room) => {
+      const { seed, botName, order, capacity, opponentCapacity } = state;
+      const salt = `${seed}|${botName}|${order.id}|${capacity}|${opponentCapacity}`;
+      return seedNumber(salt) % (room + 1);
+    })],
+  ]);
+
+  function getBotNames() {
+    return Array.from(bots.keys());
   }
 
-  function taktikV1(state) {
-    const cost = costFor(state.order);
-    if (state.capacity < state.order.units || state.order.ceiling <= cost) return null;
-    const pressure = state.ordersLeft <= 8 ? 0 : state.capacity <= 8 ? 2 : 1;
-    return cost + Math.max(1, Math.min(state.order.ceiling - cost, pressure + Math.floor((state.order.ceiling - cost) * 0.34)));
+  function getBot(name) {
+    return bots.get(name) || bots.get('Sprint');
   }
-
-  function taktikV2(state) {
-    const cost = costFor(state.order);
-    if (state.capacity < state.order.units || state.order.ceiling <= cost) return null;
-    const reserve = Math.max(0, state.ordersLeft - 1) * 0.55;
-    const scarcity = state.capacity - reserve < state.order.units ? 3 : 0;
-    const room = state.order.ceiling - cost;
-    return cost + Math.max(1, Math.min(room, Math.floor(room * 0.23) + scarcity));
-  }
-
-  function zufallFix(state) {
-    const cost = costFor(state.order);
-    if (state.capacity < state.order.units || state.order.ceiling <= cost) return null;
-    const room = state.order.ceiling - cost;
-    const salt = seedNumber(`${state.seed}|${state.botName}|${state.order.id}|${state.capacity}|${state.opponentCapacity}`);
-    const pick = salt % (room + 1);
-    return cost + Math.max(1, pick);
-  }
-
-  const botFunctions = {
-    Sprint: sprint,
-    Marge: marge,
-    'Taktik v1': taktikV1,
-    'Taktik v2': taktikV2,
-    'Zufall-fix': zufallFix
-  };
-
-  function getBotNames() { return BOT_NAMES.slice(); }
-  function getBot(name) { return botFunctions[name] || sprint; }
 
   function validateBid(bid, order, capacity) {
     const cost = costFor(order);
-    const valid = bid !== null && bid !== undefined && Number.isInteger(bid) && bid > cost && bid <= order.ceiling && capacity >= order.units;
-    let reason = 'pass';
-    if (bid !== null && bid !== undefined) {
-      if (!Number.isInteger(bid)) reason = 'not an integer';
-      else if (capacity < order.units) reason = 'capacity too low';
-      else if (bid <= cost) reason = `at or below cost (${cost})`;
-      else if (bid > order.ceiling) reason = 'above ceiling';
-      else reason = 'valid';
+    let reason = 'valid';
+    if (bid == null) reason = 'pass';
+    else if (!Number.isInteger(bid)) reason = 'not an integer';
+    else if (capacity < order.units) reason = 'capacity too low';
+    else if (bid <= cost) reason = `at or below cost (${cost})`;
+    else if (bid > order.ceiling) reason = 'above ceiling';
+    return { valid: reason === 'valid' && capacity >= order.units && bid <= order.ceiling && bid > cost, reason, cost };
+  }
+
+  function newSeat(name) {
+    return { name, bot: getBot(name), capacity: START_CAPACITY, score: 0 };
+  }
+
+  function offer(turn, player, opponent) {
+    const raw = player.bot({
+      ...turn, botName: player.name, opponentName: opponent.name,
+      capacity: player.capacity, opponentCapacity: opponent.capacity,
+      score: player.score, opponentScore: opponent.score,
+    });
+    // The v1 runner rounds bot output before the strict integer check.
+    const bid = raw == null ? null : Math.round(raw);
+    return { bid, ...validateBid(bid, turn.order, player.capacity) };
+  }
+
+  function playOrder(turn, first, second) {
+    // Both bids use pre-order balances. Seat 1 wins equal valid bids.
+    const a = offer(turn, first, second);
+    const b = offer(turn, second, first);
+    const tie = a.valid && b.valid && a.bid === b.bid;
+    let winnerSeat = null;
+    if (a.valid && (!b.valid || a.bid <= b.bid)) winnerSeat = 1;
+    else if (b.valid) winnerSeat = 2;
+
+    let winner = null;
+    let earned = 0;
+    let why = 'Both bids pass or are invalid';
+    if (winnerSeat) {
+      const player = winnerSeat === 1 ? first : second;
+      const winningOffer = winnerSeat === 1 ? a : b;
+      winner = player.name;
+      earned = winningOffer.bid - winningOffer.cost;
+      player.capacity -= turn.order.units;
+      player.score += earned;
+      why = tie ? `Tie at ${a.bid}; seat priority gives seat 1` : `${winner} has the lower valid bid`;
     }
-    return { valid, reason, cost };
+
+    // Keep field insertion order stable throughout the serialized v1 log.
+    return {
+      leg: turn.legIndex, orderIndex: turn.orderIndex, order: { ...turn.order },
+      seat1: first.name, seat2: second.name, bid1: a.bid, bid2: b.bid,
+      valid1: a.valid, valid2: b.valid, reason1: a.reason, reason2: b.reason,
+      winnerSeat, winner, earned, tie, why,
+      capacity1After: first.capacity, capacity2After: second.capacity,
+      score1After: first.score, score2After: second.score,
+    };
   }
 
   function playLeg(bot1Name, bot2Name, orders, seed, legIndex) {
-    let cap1 = START_CAPACITY;
-    let cap2 = START_CAPACITY;
-    let score1 = 0;
-    let score2 = 0;
-    const records = [];
-    const bot1 = getBot(bot1Name);
-    const bot2 = getBot(bot2Name);
-    for (let i = 0; i < orders.length; i += 1) {
-      const order = orders[i];
-      const base = { order, seed, orderIndex: i, ordersLeft: orders.length - i, legIndex };
-      const raw1 = bot1({ ...base, botName: bot1Name, opponentName: bot2Name, capacity: cap1, opponentCapacity: cap2, score: score1, opponentScore: score2 });
-      const raw2 = bot2({ ...base, botName: bot2Name, opponentName: bot1Name, capacity: cap2, opponentCapacity: cap1, score: score2, opponentScore: score1 });
-      const bid1 = raw1 == null ? null : Math.round(raw1);
-      const bid2 = raw2 == null ? null : Math.round(raw2);
-      const check1 = validateBid(bid1, order, cap1);
-      const check2 = validateBid(bid2, order, cap2);
-      let winnerSeat = null;
-      if (check1.valid && check2.valid) winnerSeat = bid1 <= bid2 ? 1 : 2;
-      else if (check1.valid) winnerSeat = 1;
-      else if (check2.valid) winnerSeat = 2;
-      let winner = null;
-      let earned = 0;
-      if (winnerSeat === 1) {
-        winner = bot1Name;
-        cap1 -= order.units;
-        earned = bid1 - check1.cost;
-        score1 += earned;
-      } else if (winnerSeat === 2) {
-        winner = bot2Name;
-        cap2 -= order.units;
-        earned = bid2 - check2.cost;
-        score2 += earned;
-      }
-      const tie = check1.valid && check2.valid && bid1 === bid2;
-      let why = winnerSeat == null ? 'Both bids pass or are invalid' : tie ? `Tie at ${bid1}; seat priority gives seat 1` : winnerSeat === 1 ? `${bot1Name} has the lower valid bid` : `${bot2Name} has the lower valid bid`;
-      records.push({
-        leg: legIndex,
-        orderIndex: i,
-        order: { ...order },
-        seat1: bot1Name,
-        seat2: bot2Name,
-        bid1,
-        bid2,
-        valid1: check1.valid,
-        valid2: check2.valid,
-        reason1: check1.reason,
-        reason2: check2.reason,
-        winnerSeat,
-        winner,
-        earned,
-        tie,
-        why,
-        capacity1After: cap1,
-        capacity2After: cap2,
-        score1After: score1,
-        score2After: score2
-      });
-    }
-    return { bot1Name, bot2Name, score1, score2, capacity1: cap1, capacity2: cap2, records };
+    const first = newSeat(bot1Name);
+    const second = newSeat(bot2Name);
+    const records = orders.map((order, orderIndex) => {
+      const ordersLeft = orders.length - orderIndex;
+      return playOrder({ order, seed, orderIndex, ordersLeft, legIndex }, first, second);
+    });
+    return {
+      bot1Name, bot2Name, score1: first.score, score2: second.score,
+      capacity1: first.capacity, capacity2: second.capacity, records,
+    };
   }
 
-  function runDuel(botAName, botBName, seed) {
-    const normalizedSeed = String(seed == null || seed === '' ? 'BOTARENA-001' : seed);
-    const orders = generateOrders(normalizedSeed);
-    const leg1 = playLeg(botAName, botBName, orders, normalizedSeed, 1);
-    const leg2 = playLeg(botBName, botAName, orders, normalizedSeed, 2);
-    const records = leg1.records.concat(leg2.records);
+  function runDuel(botA, botB, input) {
+    const seed = String(input == null || input === '' ? 'BOTARENA-001' : input);
+    const orders = generateOrders(seed);
+    // Replay the same orders with fresh balances and reversed priority.
+    const forward = playLeg(botA, botB, orders, seed, 1);
+    const reverse = playLeg(botB, botA, orders, seed, 2);
+    const records = forward.records.concat(reverse.records);
     const totals = {};
-    totals[botAName] = leg1.score1 + leg2.score2;
-    totals[botBName] = leg1.score2 + leg2.score1;
-    let outcome = 'draw';
-    if (totals[botAName] > totals[botBName]) outcome = 'A wins';
-    if (totals[botBName] > totals[botAName]) outcome = 'B wins';
-    const log = { version: 1, seed: normalizedSeed, botA: botAName, botB: botBName, orders, records, legs: [leg1, leg2], totals, outcome };
+    totals[botA] = forward.score1 + reverse.score2;
+    totals[botB] = forward.score2 + reverse.score1;
+    const difference = totals[botA] - totals[botB];
+    const outcome = difference > 0 ? 'A wins' : difference < 0 ? 'B wins' : 'draw';
+    const log = { version: 1, seed, botA, botB, orders, records, legs: [forward, reverse], totals, outcome };
     log.hash = hashString(JSON.stringify(log));
     return log;
   }
 
-  function summarize(log) {
-    const a = log.totals[log.botA];
-    const b = log.totals[log.botB];
-    return { botA: log.botA, botB: log.botB, scoreA: a, scoreB: b, outcome: log.outcome, hash: log.hash, records: log.records.length };
+  function summarize({ botA, botB, totals, outcome, hash, records }) {
+    return { botA, botB, scoreA: totals[botA], scoreB: totals[botB], outcome, hash, records: records.length };
+  }
+
+  function updateStanding(row, score, against) {
+    row.matches++;
+    row.scoreTotal += score;
+    if (score > against) {
+      row.wins++;
+      row.points += 3;
+    } else if (score === against) {
+      row.draws++;
+      row.points++;
+    } else {
+      row.losses++;
+    }
   }
 
   function leaderboard(seedPrefix) {
     const names = getBotNames();
-    const rows = {};
-    names.forEach(name => { rows[name] = { bot: name, wins: 0, draws: 0, losses: 0, points: 0, scoreTotal: 0, matches: 0 }; });
+    const rows = names.map(bot => ({
+      bot, wins: 0, draws: 0, losses: 0, points: 0, scoreTotal: 0, matches: 0,
+    }));
     const matches = [];
-    let index = 0;
-    for (let i = 0; i < names.length; i += 1) {
-      for (let j = i + 1; j < names.length; j += 1) {
-        for (let seat = 0; seat < 2; seat += 1) {
-          const a = seat === 0 ? names[i] : names[j];
-          const b = seat === 0 ? names[j] : names[i];
-          const duel = runDuel(a, b, `${seedPrefix || 'LEAGUE'}-${index + 1}`);
-          const sa = duel.totals[a];
-          const sb = duel.totals[b];
-          rows[a].matches += 1; rows[b].matches += 1;
-          rows[a].scoreTotal += sa; rows[b].scoreTotal += sb;
-          if (sa > sb) { rows[a].wins += 1; rows[a].points += 3; rows[b].losses += 1; }
-          else if (sb > sa) { rows[b].wins += 1; rows[b].points += 3; rows[a].losses += 1; }
-          else { rows[a].draws += 1; rows[b].draws += 1; rows[a].points += 1; rows[b].points += 1; }
-          matches.push({ seed: duel.seed, a, b, scoreA: sa, scoreB: sb, outcome: duel.outcome, hash: duel.hash });
-          index += 1;
-        }
-      }
+    function match(left, right) {
+      const a = left.bot;
+      const b = right.bot;
+      const seed = `${seedPrefix || 'LEAGUE'}-${matches.length + 1}`;
+      const { scoreA, scoreB, outcome, hash } = summarize(runDuel(a, b, seed));
+      updateStanding(left, scoreA, scoreB);
+      updateStanding(right, scoreB, scoreA);
+      matches.push({ seed, a, b, scoreA, scoreB, outcome, hash });
     }
-    const table = Object.values(rows).map(row => ({ ...row, averageScore: Number((row.scoreTotal / row.matches).toFixed(2)) })).sort((x, y) => y.points - x.points || y.averageScore - x.averageScore || x.bot.localeCompare(y.bot));
+    // Each pair plays two independently seeded duels, each with two legs.
+    rows.forEach((left, index) => {
+      for (const right of rows.slice(index + 1)) {
+        match(left, right);
+        match(right, left);
+      }
+    });
+    const table = rows.map(row => ({
+      ...row, averageScore: Number((row.scoreTotal / row.matches).toFixed(2)),
+    }));
+    table.sort((a, b) => b.points - a.points || b.averageScore - a.averageScore || a.bot.localeCompare(b.bot));
     return { table, matches };
   }
 
   function compareVersions(opponents, seeds) {
-    const versus = opponents || ['Sprint', 'Marge', 'Zufall-fix'];
-    const usedSeeds = seeds || ['COMPARE-A', 'COMPARE-B', 'COMPARE-C'];
-    const comparisons = [];
-    versus.forEach((opponent, i) => {
-      const seed = usedSeeds[i % usedSeeds.length];
+    const schedule = seeds || ['COMPARE-A', 'COMPARE-B', 'COMPARE-C'];
+    return (opponents || ['Sprint', 'Marge', 'Zufall-fix']).map((opponent, index) => {
+      const seed = schedule[index % schedule.length];
       const v1 = runDuel('Taktik v1', opponent, seed);
       const v2 = runDuel('Taktik v2', opponent, seed);
       const changedOrders = [];
-      for (let n = 0; n < v1.records.length; n += 1) {
-        const r1 = v1.records[n];
-        const r2 = v2.records[n];
-        if (r1.winner !== r2.winner || r1.winnerSeat !== r2.winnerSeat) changedOrders.push({ order: n + 1, leg: r1.leg, v1Winner: r1.winner || 'none', v2Winner: r2.winner || 'none', v1Bids: [r1.bid1, r1.bid2], v2Bids: [r2.bid1, r2.bid2] });
-      }
-      comparisons.push({ opponent, seed, v1Score: v1.totals['Taktik v1'], v2Score: v2.totals['Taktik v2'], delta: v2.totals['Taktik v2'] - v1.totals['Taktik v1'], v1Outcome: v1.outcome, v2Outcome: v2.outcome, changedOrders, v1Hash: v1.hash, v2Hash: v2.hash });
+      v1.records.forEach((before, i) => {
+        const after = v2.records[i];
+        if (before.winner === after.winner && before.winnerSeat === after.winnerSeat) return;
+        changedOrders.push({
+          order: i + 1, leg: before.leg,
+          v1Winner: before.winner || 'none', v2Winner: after.winner || 'none',
+          v1Bids: [before.bid1, before.bid2], v2Bids: [after.bid1, after.bid2],
+        });
+      });
+      const v1Score = v1.totals['Taktik v1'];
+      const v2Score = v2.totals['Taktik v2'];
+      return {
+        opponent, seed, v1Score, v2Score, delta: v2Score - v1Score,
+        v1Outcome: v1.outcome, v2Outcome: v2.outcome, changedOrders,
+        v1Hash: v1.hash, v2Hash: v2.hash,
+      };
     });
-    return comparisons;
   }
 
-  return { COST_PER_UNIT, START_CAPACITY, ORDER_COUNT, getBotNames, getBot, generateOrders, validateBid, runDuel, summarize, leaderboard, compareVersions, hashString };
-});
+  const api = {
+    COST_PER_UNIT, START_CAPACITY, ORDER_COUNT, getBotNames, getBot,
+    generateOrders, validateBid, runDuel, summarize, leaderboard, compareVersions, hashString,
+  };
+  root.BotArenaEngine = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(globalThis);

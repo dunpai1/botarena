@@ -2,58 +2,120 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import engine from '../game/engine.js';
 
-test('orders obey the 30-order shape and deterministic seed', () => {
-  const a = engine.generateOrders('SHAPE');
-  const b = engine.generateOrders('SHAPE');
-  assert.equal(a.length, 30);
-  assert.deepEqual(a, b);
-  for (const order of a) {
-    assert.ok(order.units >= 1 && order.units <= 5);
-    assert.ok(order.ceiling >= 8 && order.ceiling <= 28);
+test('seeds reproduce all 30 orders within the delivery limits', () => {
+  const orders = engine.generateOrders('SHAPE');
+  assert.deepEqual(orders, engine.generateOrders('SHAPE'));
+  assert.equal(orders.length, 30);
+  orders.forEach(({ id, units, ceiling }, index) => {
+    assert.equal(id, index + 1);
+    assert.ok(Number.isInteger(units) && units >= 1 && units <= 5);
+    assert.ok(Number.isInteger(ceiling) && ceiling >= 8 && ceiling <= 28);
+  });
+});
+
+test('validation explains passes, invalid bids and both profitable boundaries', () => {
+  const order = { units: 3, ceiling: 15 };
+  for (const [bid, capacity, reason] of [
+    [null, 3, 'pass'], [undefined, 3, 'pass'], [10.5, 3, 'not an integer'],
+    [10, 2, 'capacity too low'], [9, 3, 'at or below cost (9)'],
+    [10, 3, 'valid'], [15, 3, 'valid'], [16, 3, 'above ceiling'],
+  ]) {
+    assert.deepEqual(engine.validateBid(bid, order, capacity), {
+      valid: reason === 'valid', reason, cost: 9,
+    });
   }
 });
 
-test('bid validity enforces cost, ceiling, integer and capacity', () => {
-  const order = { units: 3, ceiling: 15 };
-  assert.equal(engine.validateBid(9, order, 3).valid, false);
-  assert.equal(engine.validateBid(10, order, 3).valid, true);
-  assert.equal(engine.validateBid(16, order, 3).valid, false);
-  assert.equal(engine.validateBid(10.5, order, 3).valid, false);
-  assert.equal(engine.validateBid(10, order, 2).valid, false);
-  assert.equal(engine.validateBid(null, order, 3).valid, false);
+test('version 1 replay matches the original serialized log fingerprint', () => {
+  const duel = seed => engine.runDuel('Taktik v2', 'Zufall-fix', seed);
+  const log = duel('REPEATABLE');
+  assert.deepEqual(log, duel('REPEATABLE'));
+  assert.deepEqual(engine.summarize(log), {
+    botA: 'Taktik v2', botB: 'Zufall-fix', scoreA: 106, scoreB: 72,
+    outcome: 'A wins', hash: '664D6A77', records: 60,
+  });
+  assert.notEqual(log.hash, duel('DIFFERENT').hash);
+  assert.deepEqual(duel(''), duel('BOTARENA-001'));
 });
 
-test('duel contains both seat orders and conserves capacity', () => {
+test('seat swap reuses orders, resets balances and charges only the winner', () => {
   const log = engine.runDuel('Sprint', 'Marge', 'SEAT-SWAP');
   assert.equal(log.records.length, 60);
-  assert.equal(log.records[0].leg, 1);
-  assert.equal(log.records[30].leg, 2);
-  assert.equal(log.records[0].seat1, 'Sprint');
-  assert.equal(log.records[30].seat1, 'Marge');
-  for (const record of log.records) {
-    assert.ok(record.capacity1After >= 0 && record.capacity1After <= 24);
-    assert.ok(record.capacity2After >= 0 && record.capacity2After <= 24);
-    if (record.winnerSeat === 1) assert.equal(record.earned, record.bid1 - record.order.units * 3);
-    if (record.winnerSeat === 2) assert.equal(record.earned, record.bid2 - record.order.units * 3);
+  assert.deepEqual(log.records, log.legs.flatMap(leg => leg.records));
+  const totals = { Sprint: 0, Marge: 0 };
+  for (const [index, leg] of log.legs.entries()) {
+    const capacity = [24, 24];
+    const scores = [0, 0];
+    const seats = index === 0 ? ['Sprint', 'Marge'] : ['Marge', 'Sprint'];
+    assert.deepEqual(leg.records.map(record => record.order), log.orders);
+    for (const record of leg.records) {
+      assert.equal(record.leg, index + 1);
+      assert.deepEqual([record.seat1, record.seat2], seats);
+      const { valid1, valid2, bid1, bid2, order } = record;
+      const best = Math.min(valid1 ? bid1 : Infinity, valid2 ? bid2 : Infinity);
+      const seat = best === Infinity ? null : valid1 && bid1 === best ? 1 : 2;
+      assert.equal(record.winnerSeat, seat);
+      assert.equal(record.winner, seat ? seats[seat - 1] : null);
+      assert.equal(record.earned, seat ? best - order.units * 3 : 0);
+      if (seat) {
+        capacity[seat - 1] -= order.units;
+        scores[seat - 1] += record.earned;
+        totals[record.winner] += record.earned;
+      }
+      assert.ok(capacity.every(value => value >= 0 && value <= 24));
+      assert.deepEqual([record.capacity1After, record.capacity2After], capacity);
+      assert.deepEqual([record.score1After, record.score2After], scores);
+    }
+  }
+  assert.deepEqual(log.totals, totals);
+});
+
+test('equal valid offers always favor seat one', () => {
+  const ties = engine.runDuel('Sprint', 'Sprint', 'TIES').records.filter(r => r.tie);
+  assert.ok(ties.length > 0);
+  for (const record of ties) {
+    assert.ok(record.valid1 && record.valid2);
+    assert.equal(record.bid1, record.bid2);
+    assert.equal(record.winnerSeat, 1);
   }
 });
 
-test('same seed and bots produce the same complete log and hash', () => {
-  const one = engine.runDuel('Taktik v2', 'Zufall-fix', 'REPEATABLE');
-  const two = engine.runDuel('Taktik v2', 'Zufall-fix', 'REPEATABLE');
-  assert.equal(one.hash, two.hash);
-  assert.deepEqual(one.records, two.records);
-  assert.notEqual(one.hash, engine.runDuel('Taktik v2', 'Zufall-fix', 'DIFFERENT').hash);
-});
-
-test('leaderboard math has eight matches per bot and valid points', () => {
-  const data = engine.leaderboard('TEST-LEAGUE');
-  assert.equal(data.table.length, 5);
-  for (const row of data.table) {
-    assert.equal(row.matches, 8);
+test('league plays each ordered pair once and awards 3/1/0', () => {
+  const { table, matches } = engine.leaderboard('TEST-LEAGUE');
+  const count = engine.getBotNames().length;
+  assert.equal(table.length, count);
+  assert.ok(count >= 5);
+  for (const bot of ['Sprint', 'Marge', 'Taktik v1', 'Taktik v2', 'Zufall-fix']) {
+    assert.ok(engine.getBotNames().includes(bot));
+  }
+  if (count === 5) {
+    assert.deepEqual(table.map(row => [row.bot, row.points]), [
+      ['Marge', 18], ['Taktik v2', 18], ['Taktik v1', 15], ['Zufall-fix', 9], ['Sprint', 0],
+    ]);
+  }
+  assert.equal(matches.length, count * (count - 1));
+  assert.equal(new Set(matches.map(({ a, b }) => JSON.stringify([a, b]))).size, matches.length);
+  matches.forEach((match, i) => assert.equal(match.seed, 'TEST-LEAGUE-' + (i + 1)));
+  for (const row of table) {
+    assert.equal(row.matches, 2 * (count - 1));
     assert.equal(row.points, row.wins * 3 + row.draws);
     assert.equal(row.wins + row.draws + row.losses, row.matches);
     assert.ok(row.averageScore >= 0);
+    assert.equal(row.averageScore, Number((row.scoreTotal / row.matches).toFixed(2)));
   }
-  assert.equal(data.matches.length, 20);
+});
+
+test('comparison uses the same seed and identifies every changed winner or seat', () => {
+  for (const row of engine.compareVersions()) {
+    const before = engine.runDuel('Taktik v1', row.opponent, row.seed);
+    const after = engine.runDuel('Taktik v2', row.opponent, row.seed);
+    assert.equal(row.v1Hash, before.hash);
+    assert.equal(row.v2Hash, after.hash);
+    assert.equal(row.delta, after.totals['Taktik v2'] - before.totals['Taktik v1']);
+    const changed = before.records.flatMap((record, i) => {
+      const next = after.records[i];
+      return record.winner !== next.winner || record.winnerSeat !== next.winnerSeat ? [i + 1] : [];
+    });
+    assert.deepEqual(row.changedOrders.map(item => item.order), changed);
+  }
 });
